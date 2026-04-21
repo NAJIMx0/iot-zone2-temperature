@@ -1,0 +1,67 @@
+{
+  "1234": {
+    "name": "Alice Johnson",
+    "locker": 1,
+    "expires": null
+  },
+  "5678": {
+    "name": "Bob Martinez",
+    "locker": 2,
+    "expires": null
+  },
+  "9012": {
+    "name": "Carol Chen",
+    "locker": 3,
+    "expires": null
+  },
+  "4321": {
+    "name": "Admin Override",
+    "locker": 0,
+    "is_admin": true
+  },
+  "1111": {
+    "name": "sethless",
+    "locker": 5,
+    "expires": null
+  },
+  "1470": {
+    "name": "Seth",
+    "locker": 3,
+    "expires": null
+  },
+  "2222": {
+    "name": "nj",
+    "locker": 3,
+    "expires": null
+  },
+  "3333": {
+    "name": "jj",
+    "locker": 4,
+    "expires": null
+  },
+  "1555": {
+    "name": "high",
+    "locker": 3,
+    "expires": null
+  },
+  "4444": {
+    "name": "ffff",
+    "locker": 1,
+    "expires": null
+  },
+  "2586": {
+    "name": "ff",
+    "locker": 2,
+    "expires": null
+  },
+  "2588": {
+    "name": "gg",
+    "locker": 5,
+    "expires": null
+  },
+  "5555": {
+    "name": "fafa",
+    "locker": 4,
+    "expires": null
+  }
+}

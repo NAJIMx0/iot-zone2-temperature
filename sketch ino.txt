@@ -1,0 +1,286 @@
+/*
+ * SMART PACKAGE HUB - ZONE 2: CLIMATE-CONTROLLED STORAGE
+ * -------------------------------------------------------
+ * DHT22  → D15
+ * LDR    → D34
+ * Servo  → RX2 (pin 16)
+ * LED B  → D2
+ * LED Y  → D13
+ * LED R  → D12
+ * LCD    → SDA=D21  SCL=D22
+ * MQTT prefix: hub_seth
+ */
+
+#include <WiFi.h>
+#include <PubSubClient.h>
+#include <DHTesp.h>
+#include <ESP32Servo.h>
+#include <LiquidCrystal_I2C.h>
+#include <ArduinoJson.h>
+
+// ── WiFi / MQTT ───────────────────────────────────────────────────────────────
+const char* WIFI_SSID = "Wokwi-GUEST";
+const char* WIFI_PASS = "";
+const char* MQTT_HOST = "broker.emqx.io";
+const int   MQTT_PORT = 1883;
+const char* CLIENT_ID = "zone2-seth-99341";
+const char* PREFIX    = "hub_seth";
+
+// ── Pin Definitions ───────────────────────────────────────────────────────────
+const int DHT_PIN    = 15;
+const int LDR_PIN    = 34;
+const int FAN_PIN    = 16;
+const int LED_BLUE   = 2;
+const int LED_YELLOW = 13;
+const int LED_RED    = 12;
+
+// ── Thresholds ────────────────────────────────────────────────────────────────
+const float TEMP_ELEVATED = 26.0;
+const float TEMP_DANGER   = 30.0;
+const float TEMP_CRITICAL = 35.0;
+const int   LDR_DOOR_OPEN = 700;
+const unsigned long TEMPORAL_WINDOW = 3UL * 60UL * 1000UL;
+const unsigned long SENSOR_INTERVAL = 5000;
+
+// ── Globals ───────────────────────────────────────────────────────────────────
+DHTesp            dht;
+Servo             fanServo;
+LiquidCrystal_I2C lcd(0x27, 16, 2);
+WiFiClient        espClient;
+PubSubClient      mqttClient(espClient);
+
+float  lastTemp     = 0;
+float  lastHumidity = 0;
+int    lastLight    = 0;
+bool   doorOpen     = false;
+String climateState = "normal";
+bool   buildingLocked = false;
+
+unsigned long dangerStartTime = 0;
+bool          inDangerWindow  = false;
+bool          warningActive   = false;
+unsigned long lastSensorRead  = 0;
+
+// ── Topic builder ─────────────────────────────────────────────────────────────
+String T(const char* suffix) {
+  return String(PREFIX) + "/" + String(suffix);
+}
+
+// ── LCD helper ────────────────────────────────────────────────────────────────
+void lcdLine(int row, const String& msg) {
+  lcd.setCursor(0, row);
+  lcd.print("                ");
+  lcd.setCursor(0, row);
+  lcd.print(msg.substring(0, 16));
+}
+
+// ── Fan & LEDs ────────────────────────────────────────────────────────────────
+void setFanSpeed(int angle) {
+  fanServo.write(angle);
+  Serial.println("[Z2] Fan: " + String(angle) + "deg");
+}
+
+void setLEDs(String s) {
+  digitalWrite(LED_BLUE,   s == "normal"   ? HIGH : LOW);
+  digitalWrite(LED_YELLOW, s == "elevated" ? HIGH : LOW);
+  digitalWrite(LED_RED,   (s == "warning" || s == "critical") ? HIGH : LOW);
+}
+
+// ── Climate state ─────────────────────────────────────────────────────────────
+String computeState() {
+  if (lastTemp >= TEMP_CRITICAL) return "critical";
+  if (warningActive)             return "warning";
+  if (lastTemp >= TEMP_ELEVATED) return "elevated";
+  return "normal";
+}
+
+// ── Climate logic ─────────────────────────────────────────────────────────────
+void updateClimate() {
+  doorOpen = (lastLight > LDR_DOOR_OPEN);
+
+  if (lastTemp >= TEMP_DANGER) {
+    if (!inDangerWindow) {
+      inDangerWindow  = true;
+      dangerStartTime = millis();
+      Serial.println("[Z2] Danger started - 3min timer running");
+    } else if (!warningActive && (millis() - dangerStartTime >= TEMPORAL_WINDOW)) {
+      warningActive = true;
+      mqttClient.publish(T("zone2/climate/state").c_str(), "warning");
+      String p = "{\"type\":\"climate_warning\",\"temp\":" + String(lastTemp) + "}";
+      mqttClient.publish(T("zone2/alert").c_str(), p.c_str());
+      Serial.println("[Z2] WARNING: 3min sustained danger!");
+    }
+  } else {
+    if (inDangerWindow) Serial.println("[Z2] Temp recovered");
+    inDangerWindow = false;
+    warningActive  = false;
+  }
+
+  String ns = computeState();
+
+  if (doorOpen && ns != "critical") {
+    setFanSpeed(0);
+  } else {
+    if (ns == "normal")   setFanSpeed(0);
+    if (ns == "elevated") setFanSpeed(60);
+    if (ns == "warning")  setFanSpeed(120);
+    if (ns == "critical") setFanSpeed(180);
+  }
+
+  if (ns != climateState) {
+    climateState = ns;
+    setLEDs(climateState);
+    mqttClient.publish(T("zone2/climate/state").c_str(), climateState.c_str());
+    Serial.println("[Z2] State -> " + climateState);
+  }
+
+  String timerStr = "";
+  if (inDangerWindow && !warningActive) {
+    unsigned long rem = (TEMPORAL_WINDOW - (millis() - dangerStartTime)) / 1000;
+    timerStr = " T-" + String(rem);
+  }
+  lcdLine(0, "T:" + String(lastTemp,1) + "C H:" + String(lastHumidity,0) + "%");
+  String ds = climateState;
+  ds.toUpperCase();
+  lcdLine(1, ds + (doorOpen ? " DOOR" : "") + timerStr);
+}
+
+// ── Publish sensors ───────────────────────────────────────────────────────────
+void publishSensors() {
+  JsonDocument doc;
+  doc["temp"]     = lastTemp;
+  doc["humidity"] = lastHumidity;
+  doc["light"]    = lastLight;
+  doc["doorOpen"] = doorOpen;
+  doc["state"]    = climateState;
+  doc["zone"]     = 2;
+  if (inDangerWindow && !warningActive) {
+    doc["dangerSecondsElapsed"] = (millis() - dangerStartTime) / 1000;
+  }
+  char buf[256];
+  serializeJson(doc, buf);
+  String tp = T("zone2/sensors");
+  bool ok = mqttClient.publish(tp.c_str(), buf);
+  Serial.printf("[Z2] Sensors -> %s  T=%.1f H=%.0f\n",
+    ok ? "OK" : "FAIL", lastTemp, lastHumidity);
+}
+
+// ── MQTT callback ─────────────────────────────────────────────────────────────
+void onMessage(char* topic, byte* payload, unsigned int len) {
+  String t   = String(topic);
+  String msg = "";
+  for (unsigned int i = 0; i < len; i++) msg += (char)payload[i];
+
+  if (t == T("zone2/fan/cmd")) {
+    JsonDocument doc;
+    if (!deserializeJson(doc, msg)) {
+      int spd = doc["speed"] | 0;
+      setFanSpeed(spd);
+      lcdLine(1, "FAN OVERRIDE " + String(spd));
+    }
+  }
+  if (t == T("building/state")) {
+    buildingLocked = (msg == "security_breach");
+    if (buildingLocked) {
+      setFanSpeed(0);
+      setLEDs("normal");
+      lcdLine(0, "!! LOCKDOWN !!");
+      lcdLine(1, "Climate paused");
+    }
+  }
+}
+
+// ── WiFi connect ──────────────────────────────────────────────────────────────
+void connectWiFi() {
+  Serial.print("[Z2] WiFi...");
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  int tries = 0;
+  while (WiFi.status() != WL_CONNECTED && tries < 40) {
+    delay(500); Serial.print("."); tries++;
+  }
+  if (WiFi.status() == WL_CONNECTED)
+    Serial.println(" OK");
+  else
+    Serial.println(" FAILED");
+}
+
+// ── MQTT connect ──────────────────────────────────────────────────────────────
+void connectMQTT() {
+  while (!mqttClient.connected()) {
+    Serial.print("[Z2] MQTT...");
+    if (mqttClient.connect(CLIENT_ID)) {
+      Serial.println("connected");
+      mqttClient.subscribe(T("zone2/fan/cmd").c_str());
+      mqttClient.subscribe(T("building/state").c_str());
+    } else {
+      Serial.println("failed rc=" + String(mqttClient.state()) + " retry 3s");
+      delay(3000);
+    }
+  }
+}
+
+// ── Setup ─────────────────────────────────────────────────────────────────────
+void setup() {
+  Serial.begin(115200);
+  delay(1000);
+  Serial.println("\n[Z2] Booting Zone 2...");
+  Serial.println("[Z2] DHT22 on pin " + String(DHT_PIN));
+
+  pinMode(LED_BLUE,   OUTPUT);
+  pinMode(LED_YELLOW, OUTPUT);
+  pinMode(LED_RED,    OUTPUT);
+  analogReadResolution(12);
+
+  dht.setup(DHT_PIN, DHTesp::DHT22);
+  Serial.println("[Z2] DHT22 setup done");
+
+  fanServo.attach(FAN_PIN);
+  fanServo.write(0);
+
+  lcd.init();
+  lcd.backlight();
+  lcdLine(0, "Zone 2 Boot");
+  lcdLine(1, "Connecting...");
+
+  connectWiFi();
+  mqttClient.setServer(MQTT_HOST, MQTT_PORT);
+  mqttClient.setCallback(onMessage);
+  connectMQTT();
+
+  setLEDs("normal");
+  lcdLine(0, "Zone 2 Ready");
+  lcdLine(1, "Monitoring...");
+
+  // Trigger first read immediately
+  delay(2000);
+  lastSensorRead = millis() - SENSOR_INTERVAL;
+  Serial.println("[Z2] Setup complete!");
+}
+
+// ── Loop ──────────────────────────────────────────────────────────────────────
+void loop() {
+  if (!mqttClient.connected()) connectMQTT();
+  mqttClient.loop();
+
+  if (buildingLocked) return;
+
+  unsigned long now = millis();
+  if (now - lastSensorRead >= SENSOR_INTERVAL) {
+    lastSensorRead = now;
+
+    TempAndHumidity th = dht.getTempAndHumidity();
+
+    if (isnan(th.temperature) || isnan(th.humidity)) {
+      Serial.println("[Z2] DHT22 NaN - check wiring!");
+    } else {
+      lastTemp     = th.temperature;
+      lastHumidity = th.humidity;
+      Serial.printf("[Z2] DHT OK: T=%.1fC  H=%.0f%%\n", lastTemp, lastHumidity);
+    }
+
+    lastLight = analogRead(LDR_PIN);
+    updateClimate();
+    publishSensors();
+  }
+}
+

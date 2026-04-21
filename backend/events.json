@@ -1,0 +1,27 @@
+[
+  {
+    "timestamp": "2026-04-21T00:59:22.454317",
+    "zone": 0,
+    "type": "admin_cmd",
+    "data": {
+      "action": "set_normal"
+    }
+  },
+  {
+    "timestamp": "2026-04-21T00:59:30.249705",
+    "zone": 0,
+    "type": "admin_cmd",
+    "data": {
+      "action": "set_normal"
+    }
+  },
+  {
+    "timestamp": "2026-04-21T00:59:37.953826",
+    "zone": 0,
+    "type": "admin_cmd",
+    "data": {
+      "action": "set_fan",
+      "speed": 34
+    }
+  }
+]

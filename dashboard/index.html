@@ -1,0 +1,810 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Smart Package Delivery Hub — Digital Twin Dashboard</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mqtt/4.3.7/mqtt.min.js"></script>
+<style>
+  /* ── Reset & Base ─────────────────────────────────────────────────────────── */
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --bg:         #0a0e1a;
+    --panel:      #111827;
+    --border:     #1e293b;
+    --accent:     #3b82f6;
+    --accent2:    #06b6d4;
+    --green:      #22c55e;
+    --yellow:     #f59e0b;
+    --red:        #ef4444;
+    --text:       #e2e8f0;
+    --text-dim:   #64748b;
+    --glow-blue:  0 0 20px rgba(59,130,246,0.4);
+    --glow-green: 0 0 20px rgba(34,197,94,0.4);
+    --glow-red:   0 0 30px rgba(239,68,68,0.6);
+  }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Segoe UI', system-ui, sans-serif;
+    min-height: 100vh;
+  }
+
+  /* ── Header ──────────────────────────────────────────────────────────────── */
+  header {
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    padding: 16px 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    position: sticky; top: 0; z-index: 100;
+  }
+  .logo { font-size: 1.2rem; font-weight: 700; letter-spacing: 1px; }
+  .logo span { color: var(--accent); }
+  .status-bar { display: flex; align-items: center; gap: 16px; }
+  .broker-status {
+    display: flex; align-items: center; gap: 6px;
+    font-size: 0.78rem; color: var(--text-dim);
+  }
+  .dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--text-dim);
+    transition: background 0.3s;
+  }
+  .dot.connected { background: var(--green); box-shadow: var(--glow-green); }
+
+  /* ── Building State Banner ───────────────────────────────────────────────── */
+  #state-banner {
+    padding: 12px 24px;
+    text-align: center;
+    font-weight: 700;
+    font-size: 1rem;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    transition: all 0.4s;
+    background: rgba(34,197,94,0.1);
+    color: var(--green);
+    border-bottom: 1px solid rgba(34,197,94,0.3);
+  }
+  #state-banner.climate_warning {
+    background: rgba(245,158,11,0.15); color: var(--yellow);
+    border-color: rgba(245,158,11,0.4);
+  }
+  #state-banner.night_locked {
+    background: rgba(59,130,246,0.1); color: var(--accent);
+    border-color: rgba(59,130,246,0.3);
+  }
+  #state-banner.security_breach {
+    background: rgba(239,68,68,0.2); color: var(--red);
+    border-color: rgba(239,68,68,0.5);
+    animation: breach-flash 0.6s infinite;
+  }
+  @keyframes breach-flash {
+    0%,100% { background: rgba(239,68,68,0.2); }
+    50%      { background: rgba(239,68,68,0.4); }
+  }
+
+  /* ── Security Overlay ────────────────────────────────────────────────────── */
+  #security-overlay {
+    display: none;
+    position: fixed; inset: 0; z-index: 200;
+    background: rgba(10,14,26,0.92);
+    backdrop-filter: blur(4px);
+    align-items: center; justify-content: center;
+    flex-direction: column; gap: 24px;
+  }
+  #security-overlay.active { display: flex; }
+  .breach-box {
+    background: var(--panel);
+    border: 2px solid var(--red);
+    border-radius: 16px;
+    padding: 40px;
+    text-align: center;
+    box-shadow: var(--glow-red);
+    max-width: 480px; width: 90%;
+  }
+  .breach-icon { font-size: 4rem; animation: spin 1s infinite linear; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .breach-title { font-size: 1.8rem; font-weight: 900; color: var(--red); margin: 16px 0 8px; }
+  .breach-msg { color: var(--text-dim); margin-bottom: 24px; }
+  #breach-timestamp { color: var(--text-dim); font-size: 0.8rem; }
+
+  /* ── Main Grid ───────────────────────────────────────────────────────────── */
+  .main-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    grid-template-rows: auto auto;
+    gap: 16px;
+    padding: 20px;
+    max-width: 1400px; margin: 0 auto;
+  }
+  @media (max-width: 900px) { .main-grid { grid-template-columns: 1fr; } }
+
+  .zone-card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 20px;
+    transition: border-color 0.3s, box-shadow 0.3s;
+  }
+  .zone-card:hover { border-color: var(--accent); }
+  .zone-card.alert-active { border-color: var(--red); box-shadow: var(--glow-red); }
+  .zone-card.warning-active { border-color: var(--yellow); box-shadow: 0 0 20px rgba(245,158,11,0.3); }
+
+  .zone-header {
+    display: flex; align-items: center; gap: 10px;
+    margin-bottom: 16px; padding-bottom: 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  .zone-icon { font-size: 1.5rem; }
+  .zone-title { font-weight: 700; font-size: 1rem; }
+  .zone-subtitle { font-size: 0.75rem; color: var(--text-dim); }
+  .zone-badge {
+    margin-left: auto;
+    padding: 3px 10px; border-radius: 999px;
+    font-size: 0.7rem; font-weight: 700; text-transform: uppercase;
+    background: rgba(34,197,94,0.15); color: var(--green);
+  }
+  .zone-badge.warn  { background: rgba(245,158,11,0.15); color: var(--yellow); }
+  .zone-badge.alert { background: rgba(239,68,68,0.15);  color: var(--red); }
+
+  /* ── Zone 1 – Kiosk ──────────────────────────────────────────────────────── */
+  .locker-grid {
+    display: grid; grid-template-columns: repeat(3, 1fr);
+    gap: 10px; margin-bottom: 16px;
+  }
+  .locker {
+    background: var(--bg);
+    border: 2px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 8px;
+    text-align: center;
+    transition: all 0.4s;
+    cursor: default;
+  }
+  .locker .locker-num { font-size: 0.7rem; color: var(--text-dim); margin-bottom: 4px; }
+  .locker .locker-icon { font-size: 1.8rem; transition: transform 0.4s; }
+  .locker .locker-status { font-size: 0.65rem; color: var(--text-dim); margin-top: 4px; }
+  .locker.open {
+    border-color: var(--green);
+    background: rgba(34,197,94,0.08);
+    box-shadow: var(--glow-green);
+  }
+  .locker.open .locker-icon { transform: rotate(20deg); }
+  .locker.open .locker-status { color: var(--green); }
+
+  /* ── Zone 2 – Climate ────────────────────────────────────────────────────── */
+  .climate-gauges {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 10px;
+    margin-bottom: 14px;
+  }
+  .gauge {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 10px; padding: 12px; text-align: center;
+  }
+  .gauge-label { font-size: 0.7rem; color: var(--text-dim); text-transform: uppercase; letter-spacing: 1px; }
+  .gauge-value { font-size: 1.8rem; font-weight: 700; margin: 4px 0; transition: color 0.3s; }
+  .gauge-unit  { font-size: 0.75rem; color: var(--text-dim); }
+
+  .fan-display {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 10px; padding: 12px;
+    display: flex; align-items: center; gap: 10px; margin-bottom: 14px;
+  }
+  .fan-icon { font-size: 1.8rem; transition: transform 0.3s; }
+  .fan-icon.spinning { animation: fan-spin 0.5s linear infinite; }
+  @keyframes fan-spin { to { transform: rotate(360deg); } }
+  .fan-label { font-size: 0.8rem; color: var(--text-dim); }
+  .fan-speed  { font-size: 1rem; font-weight: 700; }
+
+  .temp-bar-wrap { margin-bottom: 8px; }
+  .temp-bar-label { display: flex; justify-content: space-between; font-size: 0.72rem; color: var(--text-dim); margin-bottom: 4px; }
+  .temp-bar-track { height: 8px; background: var(--border); border-radius: 999px; overflow: hidden; }
+  .temp-bar-fill  { height: 100%; border-radius: 999px; transition: width 0.8s, background 0.4s; background: var(--green); }
+
+  .timer-badge {
+    display: none; background: rgba(245,158,11,0.15);
+    border: 1px solid rgba(245,158,11,0.4); border-radius: 8px;
+    padding: 8px 12px; text-align: center; font-size: 0.78rem; color: var(--yellow);
+    margin-bottom: 8px;
+  }
+  .timer-badge.visible { display: block; }
+
+  /* ── Zone 3 – Loading Bay ────────────────────────────────────────────────── */
+  .bay-status {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 10px; padding: 16px; text-align: center; margin-bottom: 14px;
+  }
+  .bay-icon { font-size: 2.5rem; margin-bottom: 8px; }
+  .bay-label { font-size: 0.85rem; font-weight: 600; }
+  .bay-sub   { font-size: 0.72rem; color: var(--text-dim); margin-top: 4px; }
+  .bay-status.motion-detected { border-color: var(--red); background: rgba(239,68,68,0.08); }
+
+  .motion-log {
+    background: var(--bg); border: 1px solid var(--border); border-radius: 10px;
+    padding: 10px; max-height: 120px; overflow-y: auto; font-size: 0.72rem;
+    font-family: monospace; color: var(--text-dim);
+  }
+  .motion-log .entry { padding: 2px 0; border-bottom: 1px solid var(--border); }
+  .motion-log .entry.critical { color: var(--red); font-weight: 700; }
+
+  /* ── Admin Controls Panel ────────────────────────────────────────────────── */
+  .admin-panel {
+    grid-column: 1 / -1;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 20px;
+  }
+  .admin-header { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; }
+  .admin-title  { font-weight: 700; font-size: 1rem; }
+
+  .admin-controls {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+    gap: 12px;
+  }
+  .ctrl-group { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+  .ctrl-group-title { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 1px; color: var(--text-dim); margin-bottom: 10px; }
+
+  /* ── Buttons ─────────────────────────────────────────────────────────────── */
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    gap: 6px; border: none; border-radius: 8px; padding: 8px 14px;
+    font-size: 0.8rem; font-weight: 600; cursor: pointer;
+    transition: all 0.2s; width: 100%; margin-bottom: 6px;
+  }
+  .btn:last-child { margin-bottom: 0; }
+  .btn-primary { background: rgba(59,130,246,0.2); color: var(--accent); border: 1px solid rgba(59,130,246,0.4); }
+  .btn-primary:hover { background: rgba(59,130,246,0.35); }
+  .btn-success { background: rgba(34,197,94,0.15); color: var(--green); border: 1px solid rgba(34,197,94,0.3); }
+  .btn-success:hover { background: rgba(34,197,94,0.3); }
+  .btn-danger  { background: rgba(239,68,68,0.15); color: var(--red); border: 1px solid rgba(239,68,68,0.3); }
+  .btn-danger:hover  { background: rgba(239,68,68,0.3); }
+  .btn-warn    { background: rgba(245,158,11,0.15); color: var(--yellow); border: 1px solid rgba(245,158,11,0.3); }
+  .btn-warn:hover    { background: rgba(245,158,11,0.3); }
+  .btn:active  { transform: scale(0.97); }
+  .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+  /* Fan slider */
+  .fan-slider { width: 100%; margin: 8px 0; accent-color: var(--accent); }
+  .fan-slider-label { font-size: 0.75rem; color: var(--text-dim); display: flex; justify-content: space-between; }
+
+  /* ── Event Log ───────────────────────────────────────────────────────────── */
+  .event-log {
+    grid-column: 1 / -1;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 16px; padding: 20px;
+  }
+  .event-log-title { font-weight: 700; margin-bottom: 12px; font-size: 0.95rem; }
+  .events-list {
+    display: flex; flex-direction: column; gap: 4px;
+    max-height: 200px; overflow-y: auto; font-size: 0.75rem; font-family: monospace;
+  }
+  .event-entry {
+    display: flex; gap: 10px; padding: 4px 8px; border-radius: 4px;
+    border-left: 3px solid var(--border);
+    animation: slide-in 0.2s ease;
+  }
+  @keyframes slide-in { from { opacity:0; transform: translateX(-6px); } to { opacity:1; } }
+  .event-entry.zone1 { border-color: var(--accent); }
+  .event-entry.zone2 { border-color: var(--yellow); }
+  .event-entry.zone3 { border-color: var(--red); }
+  .event-entry.admin { border-color: var(--accent2); }
+  .event-time  { color: var(--text-dim); min-width: 80px; }
+  .event-badge { padding: 1px 6px; border-radius: 3px; font-size: 0.65rem; font-weight: 700; }
+  .event-msg   { color: var(--text); }
+
+  /* ── Add PIN form ────────────────────────────────────────────────────────── */
+  .form-row { display: flex; gap: 6px; margin-top: 6px; }
+  .form-input {
+    flex: 1; background: var(--border); border: 1px solid var(--border);
+    border-radius: 6px; padding: 6px 10px; font-size: 0.78rem; color: var(--text);
+    outline: none;
+  }
+  .form-input:focus { border-color: var(--accent); }
+  .form-input::placeholder { color: var(--text-dim); }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="logo">📦 Smart <span>Hub</span> Dashboard</div>
+  <div class="status-bar">
+    <div class="broker-status">
+      <div class="dot" id="conn-dot"></div>
+      <span id="conn-label">Connecting…</span>
+    </div>
+  </div>
+</header>
+
+<div id="state-banner">⬤ SYSTEM NORMAL — ALL ZONES OPERATIONAL</div>
+
+<div id="security-overlay">
+  <div class="breach-box">
+    <div class="breach-icon">🚨</div>
+    <div class="breach-title">SECURITY BREACH</div>
+    <div class="breach-msg">Intrusion detected in Zone 3 Loading Bay.<br>All remote operations suspended.</div>
+    <div id="breach-timestamp"></div>
+  </div>
+  <button class="btn btn-danger" style="max-width:220px" onclick="adminClearAlert()">
+    🔓 Admin Clear Alert
+  </button>
+</div>
+
+<div class="main-grid">
+
+  <div class="zone-card" id="z1-card">
+    <div class="zone-header">
+      <span class="zone-icon">🗃️</span>
+      <div>
+        <div class="zone-title">Zone 1 — Customer Kiosk</div>
+        <div class="zone-subtitle">PIN verification · Locker control</div>
+      </div>
+      <div class="zone-badge" id="z1-badge">READY</div>
+    </div>
+
+    <div class="locker-grid" id="locker-grid">
+      </div>
+
+    <div id="z1-last-event" style="font-size:0.75rem; color:var(--text-dim); text-align:center; padding:6px 0;">
+      No recent activity
+    </div>
+  </div>
+
+  <div class="zone-card" id="z2-card">
+    <div class="zone-header">
+      <span class="zone-icon">❄️</span>
+      <div>
+        <div class="zone-title">Zone 2 — Climate Storage</div>
+        <div class="zone-subtitle">Temp · Humidity · Fan control</div>
+      </div>
+      <div class="zone-badge" id="z2-badge">NORMAL</div>
+    </div>
+
+    <div class="climate-gauges">
+      <div class="gauge">
+        <div class="gauge-label">Temperature</div>
+        <div class="gauge-value" id="temp-val" style="color:var(--green)">--.-</div>
+        <div class="gauge-unit">°C</div>
+      </div>
+      <div class="gauge">
+        <div class="gauge-label">Humidity</div>
+        <div class="gauge-value" id="hum-val" style="color:var(--accent)">--.-</div>
+        <div class="gauge-unit">%RH</div>
+      </div>
+    </div>
+
+    <div class="temp-bar-wrap">
+      <div class="temp-bar-label"><span>0°C</span><span>Danger: 30°C</span><span>45°C</span></div>
+      <div class="temp-bar-track"><div class="temp-bar-fill" id="temp-bar" style="width:0%"></div></div>
+    </div>
+
+    <div class="timer-badge" id="danger-timer">
+      ⏱ Danger timer: <span id="timer-val">--</span>s / 180s — Monitoring for sustained anomaly
+    </div>
+
+    <div class="fan-display">
+      <div class="fan-icon" id="fan-icon">🌀</div>
+      <div>
+        <div class="fan-label">Cooling Fan</div>
+        <div class="fan-speed" id="fan-speed-disp">OFF</div>
+      </div>
+      <div style="margin-left:auto; font-size:0.72rem; color:var(--text-dim);" id="door-status">
+        Door: CLOSED
+      </div>
+    </div>
+  </div>
+
+  <div class="zone-card" id="z3-card">
+    <div class="zone-header">
+      <span class="zone-icon">🚚</span>
+      <div>
+        <div class="zone-title">Zone 3 — Loading Bay</div>
+        <div class="zone-subtitle">Motion detection · Intrusion alert</div>
+      </div>
+      <div class="zone-badge" id="z3-badge">CLEAR</div>
+    </div>
+
+    <div class="bay-status" id="bay-status">
+      <div class="bay-icon">🔒</div>
+      <div class="bay-label" id="bay-label">Bay Secured</div>
+      <div class="bay-sub"  id="bay-sub">No motion detected</div>
+    </div>
+
+    <div class="motion-log" id="motion-log">
+      <div style="color:var(--text-dim); font-style:italic;">No motion events yet…</div>
+    </div>
+  </div>
+
+  <div class="admin-panel">
+    <div class="admin-header">
+      <span style="font-size:1.3rem">⚙️</span>
+      <div class="admin-title">Admin Controls</div>
+      <div style="font-size:0.72rem; color:var(--text-dim); margin-left:auto;" id="last-heartbeat">Heartbeat: --</div>
+    </div>
+
+    <div class="admin-controls">
+
+      <div class="ctrl-group">
+        <div class="ctrl-group-title">🏢 Building State</div>
+        <button class="btn btn-success" onclick="adminSetState('normal')">✅ Set Normal</button>
+        <button class="btn btn-warn"    onclick="adminSetState('night_locked')">🌙 Night Mode</button>
+        <button class="btn btn-danger"  onclick="adminClearAlert()">🚨 Clear Alert</button>
+      </div>
+
+      <div class="ctrl-group">
+        <div class="ctrl-group-title">🗃️ Locker Override</div>
+        <button class="btn btn-success" onclick="adminLocker(1,'open')">📂 Open Locker 1</button>
+        <button class="btn btn-success" onclick="adminLocker(2,'open')">📂 Open Locker 2</button>
+        <button class="btn btn-success" onclick="adminLocker(3,'open')">📂 Open Locker 3</button>
+        <button class="btn btn-success" onclick="adminLocker(4,'open')">📂 Open Locker 4</button>
+        <button class="btn btn-success" onclick="adminLocker(5,'open')">📂 Open Locker 5</button>
+        <button class="btn btn-success" onclick="adminLocker(6,'open')">📂 Open Locker 6</button>
+        <button class="btn btn-primary" onclick="adminLocker(0,'close')">🔒 Close All</button>
+      </div>
+
+      <div class="ctrl-group">
+        <div class="ctrl-group-title">🌀 Fan Override</div>
+        <label class="fan-slider-label"><span>Off</span><span id="fan-slider-val">0°</span><span>Max</span></label>
+        <input  type="range" class="fan-slider" id="fan-slider" min="0" max="180" value="0"
+                oninput="document.getElementById('fan-slider-val').textContent=this.value+'°'">
+        <button class="btn btn-primary" onclick="adminSetFan()">Apply Fan Speed</button>
+        <button class="btn btn-warn"    onclick="adminSetFan(0)">Turn Fan Off</button>
+      </div>
+
+      <div class="ctrl-group">
+        <div class="ctrl-group-title">🔑 PIN Management</div>
+        <div class="form-row">
+          <input class="form-input" id="pin-input"    placeholder="PIN (4-8 digits)" maxlength="8">
+        </div>
+        <div class="form-row">
+          <input class="form-input" id="name-input"   placeholder="Customer name">
+        </div>
+        <div class="form-row">
+          <input class="form-input" id="locker-input" placeholder="Locker #" type="number" min="1" max="6" style="max-width:80px">
+          <button class="btn btn-success" onclick="adminAddPin()">Add PIN</button>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <div class="event-log">
+    <div class="event-log-title">📋 Live Event Stream</div>
+    <div class="events-list" id="events-list">
+      <div style="color:var(--text-dim); font-style:italic;">Waiting for events…</div>
+    </div>
+  </div>
+
+</div><script>
+// ── MQTT Config ──────────────────────────────────────────────────────────────
+const BROKER_WS = "wss://broker.emqx.io:8084/mqtt";
+const CLIENT_ID = "hub-dashboard-" + Math.random().toString(36).slice(2, 8);
+
+// ── State ──────────────────────────────────────────────────────────────────
+const state = {
+  building: "normal",
+  lockers:  { 1: "closed", 2: "closed", 3: "closed", 4: "closed", 5: "closed", 6: "closed" },
+  temp:     null,
+  humidity: null,
+  doorOpen: false,
+  fanSpeed: 0,
+  motionLog: [],
+};
+
+// ── Build locker grid ──────────────────────────────────────────────────────
+function buildLockerGrid() {
+  const grid = document.getElementById("locker-grid");
+  grid.innerHTML = "";
+  for (let i = 1; i <= 6; i++) {
+    const el = document.createElement("div");
+    el.className = "locker";
+    el.id        = `locker-${i}`;
+    el.innerHTML = `<div class="locker-num">Locker ${i}</div>
+                    <div class="locker-icon">📦</div>
+                    <div class="locker-status">SECURED</div>`;
+    grid.appendChild(el);
+  }
+}
+buildLockerGrid();
+
+// ── MQTT Connect ──────────────────────────────────────────────────────────
+const client = mqtt.connect(BROKER_WS, {
+  clientId: CLIENT_ID,
+  clean:    true,
+  reconnectPeriod: 3000,
+});
+
+client.on("connect", () => {
+  document.getElementById("conn-dot").classList.add("connected");
+  document.getElementById("conn-label").textContent = "Connected — EMQX";
+  addEvent("system", "Connected to EMQX broker", "admin");
+
+  const topics = [
+    "hub_seth/building/state",
+    "hub_seth/zone1/locker/state",
+    "hub_seth/zone2/sensors",
+    "hub_seth/zone2/climate/state",
+    "hub_seth/zone3/motion",
+    "hub_seth/zone3/alert",
+    "hub_seth/events",
+    "hub_seth/dashboard/#",
+  ];
+  topics.forEach(t => client.subscribe(t));
+});
+
+client.on("disconnect", () => {
+  document.getElementById("conn-dot").classList.remove("connected");
+  document.getElementById("conn-label").textContent = "Reconnecting…";
+});
+
+client.on("message", (topic, payload) => {
+  const msg = payload.toString();
+  let data;
+  try { data = JSON.parse(msg); } catch { data = { raw: msg }; }
+  handleMessage(topic, msg, data);
+});
+
+// ── Message Router ────────────────────────────────────────────────────────
+function handleMessage(topic, msg, data) {
+  if (topic === "hub_seth/building/state")        return onBuildingState(msg.trim());
+  if (topic === "hub_seth/zone1/locker/state")    return onLockerState(data);
+  if (topic === "hub_seth/zone2/sensors")         return onSensors(data);
+  if (topic === "hub_seth/zone2/climate/state")   return onClimateState(msg.trim());
+  if (topic === "hub_seth/zone3/motion")          return onMotion(data);
+  if (topic === "hub_seth/zone3/alert")           return onIntrusion(data);
+  if (topic === "hub_seth/events")                return onEvent(data);
+  if (topic === "hub_seth/dashboard/heartbeat")   return onHeartbeat(data);
+  if (topic === "hub_seth/dashboard/alert")       return onDashAlert(data);
+  if (topic === "hub_seth/dashboard/building_state") return onBuildingState(data.state || msg);
+}
+
+// ── Building State ────────────────────────────────────────────────────────
+function onBuildingState(s) {
+  state.building = s;
+  const banner = document.getElementById("state-banner");
+  banner.className = s;
+
+  const labels = {
+    normal:          "⬤ SYSTEM NORMAL — ALL ZONES OPERATIONAL",
+    climate_warning: "⚠ CLIMATE WARNING — ZONE 2 SUSTAINED TEMPERATURE ANOMALY",
+    night_locked:    "🌙 NIGHT MODE — AFTER-HOURS LOCKDOWN ACTIVE",
+    security_breach: "🚨 SECURITY BREACH — ZONE 3 INTRUSION DETECTED",
+  };
+  banner.textContent = labels[s] || s.toUpperCase();
+
+  const overlay = document.getElementById("security-overlay");
+  if (s === "security_breach") {
+    overlay.classList.add("active");
+    document.getElementById("breach-timestamp").textContent = "Detected: " + new Date().toLocaleTimeString();
+  } else {
+    overlay.classList.remove("active");
+  }
+
+  addEvent("zone0", "Building state → " + s.toUpperCase(), "admin");
+}
+
+// ── Locker State ──────────────────────────────────────────────────────────
+function onLockerState(data) {
+  // If no locker number is sent by the hardware, log an error to console
+  if (!data.locker) {
+    console.error("Received locker state without a locker number!", data);
+    return;
+  }
+  
+  const lockerNum = data.locker;
+  const st        = data.state  || "closed";
+  state.lockers[lockerNum] = st;
+
+  const el = document.getElementById(`locker-${lockerNum}`);
+  if (!el) return;
+
+  if (st === "open") {
+    el.classList.add("open");
+    el.querySelector(".locker-icon").textContent   = "📂";
+    el.querySelector(".locker-status").textContent = "OPEN";
+  } else {
+    el.classList.remove("open");
+    el.querySelector(".locker-icon").textContent   = "📦";
+    el.querySelector(".locker-status").textContent = "SECURED";
+  }
+
+  document.getElementById("z1-last-event").textContent =
+    `Locker ${lockerNum} ${st.toUpperCase()} — ${new Date().toLocaleTimeString()}`;
+  addEvent("zone1", `Locker ${lockerNum} → ${st}`, "zone1");
+}
+
+// ── Zone 2 Sensors ────────────────────────────────────────────────────────
+function onSensors(data) {
+  const temp     = data.temp     ?? state.temp;
+  const humidity = data.humidity ?? state.humidity;
+  const doorOpen = data.doorOpen ?? state.doorOpen;
+  const dangerElapsed = data.dangerSecondsElapsed;
+
+  state.temp     = temp;
+  state.humidity = humidity;
+  state.doorOpen = doorOpen;
+
+  // Gauges
+  const tempEl = document.getElementById("temp-val");
+  tempEl.textContent = temp !== null ? temp.toFixed(1) : "--.-";
+  tempEl.style.color = temp >= 35 ? "var(--red)" : temp >= 30 ? "var(--yellow)" : "var(--green)";
+
+  document.getElementById("hum-val").textContent = humidity !== null ? Math.round(humidity) : "--.-";
+
+  // Temp bar
+  const pct = Math.min(100, Math.max(0, (temp / 45) * 100));
+  const bar  = document.getElementById("temp-bar");
+  bar.style.width      = pct + "%";
+  bar.style.background = temp >= 35 ? "var(--red)" : temp >= 26 ? "var(--yellow)" : "var(--green)";
+
+  // Door status
+  document.getElementById("door-status").textContent = "Door: " + (doorOpen ? "OPEN 🚪" : "CLOSED");
+
+  // Danger timer badge
+  const timerBadge = document.getElementById("danger-timer");
+  if (dangerElapsed !== undefined && dangerElapsed !== null) {
+    timerBadge.classList.add("visible");
+    document.getElementById("timer-val").textContent = dangerElapsed;
+  } else {
+    timerBadge.classList.remove("visible");
+  }
+}
+
+function onClimateState(s) {
+  const badge = document.getElementById("z2-badge");
+  const card  = document.getElementById("z2-card");
+  const icons = { normal: "NORMAL", elevated: "ELEVATED", warning: "WARNING", critical: "CRITICAL" };
+
+  badge.textContent = icons[s] || s.toUpperCase();
+  badge.className   = "zone-badge" + (s === "warning" || s === "critical" ? " alert" : s === "elevated" ? " warn" : "");
+
+  card.classList.remove("alert-active", "warning-active");
+  if (s === "critical" || s === "warning") card.classList.add("warning-active");
+
+  // Fan icon spin
+  const fanIcon = document.getElementById("fan-icon");
+  const fanDisp = document.getElementById("fan-speed-disp");
+  const speeds  = { normal: [false, "OFF"], elevated: [true, "LOW"], warning: [true, "MEDIUM"], critical: [true, "MAX"] };
+  const [spin, label] = speeds[s] || [false, "OFF"];
+  if (spin) fanIcon.classList.add("spinning"); else fanIcon.classList.remove("spinning");
+  fanDisp.textContent = label;
+
+  addEvent("zone2", "Climate state → " + s.toUpperCase(), "zone2");
+}
+
+// ── Zone 3 Motion ──────────────────────────────────────────────────────────
+function onMotion(data) {
+  const critical = data.critical || false;
+  const ts       = new Date().toLocaleTimeString();
+  const entry    = document.createElement("div");
+  entry.className = "entry" + (critical ? " critical" : "");
+  entry.textContent = `[${ts}] Motion detected${critical ? " — CRITICAL" : ""}`;
+
+  const log = document.getElementById("motion-log");
+  if (log.firstChild?.style?.fontStyle === "italic") log.innerHTML = "";
+  log.insertBefore(entry, log.firstChild);
+  while (log.children.length > 20) log.removeChild(log.lastChild);
+
+  const status = document.getElementById("bay-status");
+  if (critical) {
+    status.classList.add("motion-detected");
+    document.getElementById("bay-label").textContent = "INTRUDER DETECTED";
+    document.getElementById("bay-sub").textContent   = "Critical motion at " + ts;
+    document.getElementById("z3-badge").className    = "zone-badge alert";
+    document.getElementById("z3-badge").textContent  = "ALERT";
+    document.getElementById("z3-card").classList.add("alert-active");
+  } else {
+    document.getElementById("bay-sub").textContent = "Last motion: " + ts;
+  }
+
+  addEvent("zone3", `Motion${critical ? " CRITICAL" : ""} detected`, "zone3");
+}
+
+function onIntrusion(data) {
+  onMotion({ ...data, critical: true });
+}
+
+// ── Dashboard events from backend ─────────────────────────────────────────
+function onEvent(data) {
+  const type = data.type || "";
+  if (type === "pickup") {
+    addEvent("zone1", `📦 ${data.name} picked up from Locker ${data.locker}`, "zone1");
+    document.getElementById("z1-last-event").textContent =
+      `${data.name} — Locker ${data.locker} opened — ${new Date().toLocaleTimeString()}`;
+  }
+}
+
+function onHeartbeat(data) {
+  document.getElementById("last-heartbeat").textContent = "Heartbeat: " + new Date().toLocaleTimeString();
+}
+
+function onDashAlert(data) {
+  if (data.level === "critical") {
+    addEvent("zone3", data.message, "zone3");
+  }
+}
+
+// ── Event Log ──────────────────────────────────────────────────────────────
+function addEvent(zone, message, cls) {
+  const list  = document.getElementById("events-list");
+  const ts    = new Date().toLocaleTimeString();
+  const el    = document.createElement("div");
+  el.className = "event-entry " + (cls || "");
+  el.innerHTML = `<span class="event-time">${ts}</span>
+                  <span class="event-badge" style="background:rgba(100,116,139,0.2)">${zone.toUpperCase()}</span>
+                  <span class="event-msg">${message}</span>`;
+
+  if (list.firstChild?.style?.fontStyle === "italic") list.innerHTML = "";
+  list.insertBefore(el, list.firstChild);
+  while (list.children.length > 60) list.removeChild(list.lastChild);
+}
+
+// ── Admin Publish Helpers ─────────────────────────────────────────────────
+function pub(topic, payload) {
+  if (!client.connected) { alert("Not connected to broker"); return; }
+  const msg = typeof payload === "string" ? payload : JSON.stringify(payload);
+  client.publish(topic, msg);
+  addEvent("admin", `CMD → ${topic}`, "admin");
+}
+
+function adminClearAlert() {
+  pub("hub_seth/admin/cmd", { action: "clear_alert", zone: 0 });
+  document.getElementById("security-overlay").classList.remove("active");
+  document.getElementById("z3-card").classList.remove("alert-active");
+  document.getElementById("z3-badge").className   = "zone-badge";
+  document.getElementById("z3-badge").textContent = "CLEAR";
+  document.getElementById("bay-status").classList.remove("motion-detected");
+  document.getElementById("bay-label").textContent = "Bay Secured";
+  document.getElementById("bay-sub").textContent   = "Alert cleared by admin";
+  state.building = "normal";
+  onBuildingState("normal");
+}
+
+function adminSetState(s) {
+  pub("hub_seth/admin/cmd", { action: s === "night_locked" ? "set_night_mode" : "set_normal" });
+}
+
+function adminLocker(locker, action) {
+  if (action === "close" && locker === 0) {
+    for (let i = 1; i <= 6; i++) pub("hub_seth/zone1/locker/cmd", { action: "close", locker: i });
+  } else {
+    pub("hub_seth/zone1/locker/cmd", { action, locker });
+    pub("hub_seth/admin/cmd", { action: action === "open" ? "open_locker" : "close_locker", locker });
+  }
+}
+
+function adminSetFan(override) {
+  const speed = override !== undefined ? override : parseInt(document.getElementById("fan-slider").value);
+  pub("hub_seth/admin/cmd", { action: "set_fan", speed });
+  pub("hub_seth/zone2/fan/cmd", { speed });
+  const fanIcon = document.getElementById("fan-icon");
+  const fanDisp = document.getElementById("fan-speed-disp");
+  if (speed > 0) {
+    fanIcon.classList.add("spinning");
+    fanDisp.textContent = `${speed}° (Manual)`;
+  } else {
+    fanIcon.classList.remove("spinning");
+    fanDisp.textContent = "OFF";
+  }
+}
+
+function adminAddPin() {
+  const pin    = document.getElementById("pin-input").value.trim();
+  const name   = document.getElementById("name-input").value.trim();
+  const locker = parseInt(document.getElementById("locker-input").value);
+  if (!pin || pin.length < 4 || !name || !locker) {
+    alert("Please fill in all fields (PIN min 4 digits)");
+    return;
+  }
+  pub("hub_seth/admin/cmd", { action: "add_pin", pin, name, locker });
+  document.getElementById("pin-input").value    = "";
+  document.getElementById("name-input").value   = "";
+  document.getElementById("locker-input").value = "";
+  addEvent("admin", `PIN added for ${name} → Locker ${locker}`, "admin");
+}
+</script>
+</body>
+</html>
